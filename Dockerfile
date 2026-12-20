@@ -9,8 +9,8 @@ FROM python:3.12-slim
 WORKDIR /app
 COPY requirements.txt .
 RUN --mount=type=secret,id=ca,target=/etc/ssl/certs/ca-certificates.crt pip install --no-cache-dir -r requirements.txt
-COPY app.py telemetry.py ./
+COPY --chmod=644 app.py telemetry.py ./
 COPY --from=ui /ui/dist ui/dist
-RUN mkdir /data && chown 10001 /data
+RUN chmod -R a+rX ui && mkdir /data && chown 10001 /data
 USER 10001
 CMD ["uvicorn","app:app","--host","0.0.0.0","--no-proxy-headers","--no-access-log"]
