@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -7,7 +8,7 @@ import secrets
 import sqlite3
 import statistics
 from contextlib import asynccontextmanager
-from dataclasses import asdict
+from dataclasses import replace
 from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -35,7 +36,11 @@ def resolve(key):
         return active if active and not active.complete else None
     if active and key == active.id:
         return active
-    return matches.get(key)
+    return visible_matches().get(key)
+
+
+def visible_matches():
+    return {k: m for k, m in matches.items() if active and m.profile == active.profile}
 
 
 @server.tool(annotations=readonly)
@@ -62,7 +67,7 @@ async def list_matches(
     limit: Annotated[int, Field(ge=1, le=50)] = 10,
 ) -> dict[str, Any]:
     """List recent recorded sessions and their last game clock in seconds."""
-    recent = list(matches.values()) if token else [active]
+    recent = list(visible_matches().values()) if token else [active]
     return {"matches": [m.info() for m in reversed(recent[-limit:])]}
 
 
@@ -106,6 +111,7 @@ async def get_item_timings(session_id: Session) -> dict[str, Any]:
             and other.id != m.id
             and other.hero == m.hero
             and other.source == m.source
+            and other.profile == m.profile
             and name in other.items
         ]
         benchmark[name] = {
@@ -126,16 +132,28 @@ async def tick():
 
 @asynccontextmanager
 async def lifespan(app):
+    app.state.latest = 0
     if token:
         app.state.db = db = sqlite3.connect(os.getenv("COACH_DB", "coach.db"))
         db.execute(
             "CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, data TEXT)"
         )
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS observations(session TEXT, t INTEGER, hits INTEGER, received REAL, version INTEGER, PRIMARY KEY(session,t))"
+        )
+        # Alpha 1 stored unowned JSON sessions. Keep them intact but never
+        # attribute them to whichever Steam account connects first.
         for key, blob in db.execute(
-            "SELECT * FROM sessions ORDER BY rowid DESC LIMIT 100"
+            "SELECT * FROM sessions WHERE json_extract(data, '$.profile') IS NOT NULL ORDER BY rowid DESC LIMIT 100"
         ).fetchall()[::-1]:
             data = json.loads(blob)
-            data["points"] = [Observation(**p) for p in data["points"]]
+            data["points"] = [
+                Observation(*row)
+                for row in db.execute(
+                    "SELECT t,hits,received,version FROM observations WHERE session=? ORDER BY t",
+                    (key,),
+                )
+            ]
             matches[key] = Match(**data)
     task = asyncio.create_task(tick())
     try:
@@ -187,6 +205,13 @@ async def ingest(request: Request):
     try:
         packet = Packet.model_validate(raw)
         mid = str(packet.map.matchid)
+        account = raw["player"].get("steamid")
+        if (
+            type(account) not in (int, str)
+            or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", str(account))
+            or str(account) == "0"
+        ):
+            raise ValueError
         if (
             not re.fullmatch("[1-9][0-9]{0,19}", mid)
             or not raw["player"].get("steamid")
@@ -202,23 +227,61 @@ async def ingest(request: Request):
         ]
     except (ValueError, AttributeError, TypeError):
         raise HTTPException(422)
-    key = hashlib.sha256((token + ":" + mid).encode()).hexdigest()[:20]
-    m = matches.get(key) or Match(key, packet.hero.name[14:], "live")
-    if active and active.id != key and key in matches:
+    profile = hmac.digest(
+        token.encode(), ("profile:" + str(account)).encode(), "sha256"
+    ).hex()
+    key = hashlib.sha256((token + ":v2:" + mid).encode()).hexdigest()[:20]
+    db = request.app.state.db
+    m = matches.get(key)
+    final = packet.map.game_state == "DOTA_GAMERULES_STATE_POST_GAME"
+    background = (
+        active is not None
+        and active.id != key
+        and (m is not None or final or int(mid) < request.app.state.latest)
+    )
+    if background and (not final or m is None):
         return
-    if m.hero != packet.hero.name[14:] or not m.ingest(packet, items):
+    if m is None:
+        if db.execute("SELECT 1 FROM sessions WHERE id=?", (key,)).fetchone():
+            return
+        m = Match(key, packet.hero.name[14:], "live", profile=profile)
+    if m.profile != profile or m.hero != packet.hero.name[14:]:
+        raise HTTPException(409)
+    # Stage only the tail. The published session stays untouched until commit.
+    staged = replace(m, points=m.points[-1:], items=m.items.copy())
+    if not staged.ingest(packet, items):
         return
+    point = staged.points[-1]
+    data = {
+        "id": key,
+        "profile": profile,
+        "source": "live",
+        "hero": m.hero,
+        "items": staged.items,
+        "complete": staged.complete,
+    }
+    try:
+        with db:
+            db.execute(
+                "INSERT OR REPLACE INTO sessions VALUES (?,?)", (key, json.dumps(data))
+            )
+            db.execute(
+                "INSERT OR REPLACE INTO observations VALUES (?,?,?,?,?)",
+                (key, point.t, point.hits, point.received, point.version),
+            )
+    except sqlite3.Error as exc:
+        raise HTTPException(503, "Could not save telemetry") from exc
+    if m.points and m.points[-1].t == point.t:
+        m.points.pop()
+    m.points.append(point)
+    staged.points = m.points
     matches.pop(key, None)
-    matches[key] = m
+    matches[key] = staged
+    if not background:
+        active = staged
+        request.app.state.latest = int(mid)
     if len(matches) > 100:
-        matches.pop(next(iter(matches)))
-    active = m
-    data = asdict(m)
-    data.pop("last_seen")
-    with app.state.db as db:
-        db.execute(
-            "INSERT OR REPLACE INTO sessions VALUES (?,?)", (key, json.dumps(data))
-        )
+        matches.pop(next(k for k in matches if k != active.id))
 
 
 @app.websocket("/ws")

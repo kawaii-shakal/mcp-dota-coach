@@ -14,7 +14,9 @@ type Row = {
   before: number;
   after: number;
   median: number | null;
-  n: number;
+  n: number | null;
+  target: number | null;
+  difference: number | null;
   deficit: number | null;
 };
 type Snapshot = {
@@ -213,10 +215,12 @@ function App() {
                 ["Темп за 3 мин", r?.rate, " LH/min"],
                 ["Медиана", r?.median, " LH/min"],
                 [
-                  "Отставание",
-                  stale || r?.deficit == null
-                    ? null
-                    : Math.max(0, r.deficit) + "%",
+                  r?.median === 0 ? "Разница с медианой" : "Отставание",
+                  !stale && r?.median === 0
+                    ? "+" + r.difference + " LH"
+                    : stale || r?.deficit == null
+                      ? null
+                      : Math.max(0, r.deficit) + "%",
                 ],
               ].map(([name, v, u], i) => (
                 <article key={i}>
@@ -247,7 +251,7 @@ function App() {
                 <Graph data={s.chart} end={s.clock} />
               </article>
               <article>
-                <small>АНАЛИЗ ФАРМА</small>
+                <small>{s.complete ? "ИТОГ МАТЧА" : "АНАЛИЗ ФАРМА"}</small>
                 <h3
                   className={stale || s.status === "below" ? "warn" : "green"}
                 >
@@ -264,17 +268,21 @@ function App() {
                   </>
                 )}
                 <hr />
-                {stale
-                  ? "Анализ приостановлен до обновления телеметрии."
-                  : !r
-                    ? "Нужны 3 минуты непрерывных данных."
-                    : s.status === "below"
-                      ? "Причина неизвестна. В следующем трёхминутном отрезке попробуйте добить " +
-                        Math.ceil(r.median! * 3) +
-                        " крипов."
-                      : r.median
-                        ? "Удерживайте темп на уровне медианы или выше."
-                        : "Нужны 3 завершённых матча с этим героем."}
+                {s.complete
+                  ? "Матч завершён. Показаны данные на конец игры."
+                  : stale
+                    ? "Анализ приостановлен до обновления телеметрии."
+                    : !r
+                      ? "Нужны 3 минуты непрерывных данных."
+                      : s.status === "below"
+                        ? "Причина неизвестна. В следующем трёхминутном отрезке попробуйте добить " +
+                          r.target +
+                          " крипов."
+                        : r.median === 0
+                          ? "Медиана равна нулю. Разница показана в добиваниях."
+                          : r.median != null
+                            ? "Удерживайте темп на уровне медианы или выше."
+                            : "Нужны 3 завершённых матча с этим героем."}
                 <p>
                   {demo
                     ? "Синтетическая медиана • 3 мин"

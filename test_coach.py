@@ -151,3 +151,90 @@ def test_baseline_excludes_current_and_demo():
     assert analyze(current, history[:-1])["status"] == "insufficient_baseline"
     row = analyze(current, history)["current"]
     assert (row["n"], row["median"], row["deficit"]) == (3, 6, 33)
+
+
+def test_commit_retry_sessions_and_profiles(tmp_path, monkeypatch):
+    import json
+    import runpy
+
+    path = tmp_path / "history.db"
+    secret = "unit-test-" * 4
+    monkeypatch.setenv("GSI_TOKEN", secret)
+    monkeypatch.setenv("COACH_DB", str(path))
+
+    def client():
+        return TestClient(
+            runpy.run_module("app")["app"], base_url="http://localhost:8000"
+        )
+
+    def send(mid, t, final=False, player="accountA"):
+        p = packet(t, t // 10)
+        p["map"]["matchid"] = mid
+        if final:
+            p["map"]["game_state"] = "DOTA_GAMERULES_STATE_POST_GAME"
+        p["player"]["steamid"] = player
+        p["auth"] = {"token": secret}
+        return c.post("/gsi", json=p).status_code
+
+    def snapshot():
+        with c.websocket_connect("ws://localhost:8000/ws") as ws:
+            return ws.receive_json()
+
+    with client() as c, sqlite3.connect(path) as db:
+        assert send(201, 0) == 204
+        first = snapshot()["session_id"]
+        db.execute(
+            "CREATE TRIGGER fail BEFORE INSERT ON observations BEGIN SELECT RAISE(ABORT,'test'); END"
+        )
+        assert send(201, 30, True) == 503
+        assert snapshot()["clock"] == 0 and not snapshot()["complete"]
+        db.execute("DROP TRIGGER fail")
+        assert send(201, 30, True) == 204
+        assert snapshot()["complete"]
+        assert send(202, 0) == 204
+        assert send(203, 10) == 204
+        assert send(202, 30, True) == 204
+        assert send(200, 3000, True) == 204
+        assert send(199, 200) == 204
+        assert send(203, 20) == 204
+        assert snapshot()["clock"] == 20
+        assert send(203, 30, player="accountB") == 409
+        assert (
+            sum(
+                json.loads(r[0])["complete"]
+                for r in db.execute("SELECT data FROM sessions")
+            )
+            == 2
+        )
+        assert (
+            db.execute(
+                "SELECT count(*) FROM observations WHERE session=?", (first,)
+            ).fetchone()[0]
+            == 2
+        )
+    db.close()
+    with client() as c:
+        assert send(203, 20) == 204
+        assert snapshot()["clock"] == 20
+        assert send(204, 0, player="accountB") == 204
+        assert snapshot()["clock"] == 0
+
+
+@pytest.mark.parametrize("count,expected", [(17, "below"), (0, "on_target")])
+def test_exact_targets_and_isolated_history(count, expected):
+    def game(key, total, profile):
+        m = Match(key, "axe", "live", profile=profile)
+        for t in range(0, 181, 30):
+            m.ingest(Packet.model_validate(packet(t, t * total // 180)))
+        m.complete = True
+        return m
+
+    current = game("a", 12, "one")
+    others = [game(str(i), count, "two") for i in range(3)]
+    assert analyze(current, others)["status"] == "insufficient_baseline"
+    current.profile = "two"
+    result = analyze(current, others)
+    assert result["status"] == expected
+    assert result["current"]["target"] == count
+    assert result["current"]["difference"] == 12 - count
+    assert others[0].counts() is others[0].counts()

@@ -24,3 +24,25 @@ def test_steam_and_config(tmp_path):
     with pytest.raises(ValueError):
         configure(root, tmp_path)
     assert config.read_text() == "existing"
+
+
+def test_retry_port_and_restart(tmp_path, monkeypatch):
+    import socket
+
+    from windows import desktop
+
+    monkeypatch.setattr(desktop, "DATA", tmp_path)
+    monkeypatch.setenv("GSI_TOKEN", "")
+    monkeypatch.setenv("COACH_DB", str(tmp_path / "coach.db"))
+    with socket.socket() as busy:
+        busy.bind(("127.0.0.1", 0))
+        port = busy.getsockname()[1]
+        monkeypatch.setattr(desktop, "PORT", port)
+        busy.listen()
+        with pytest.raises(RuntimeError):
+            desktop.start(lambda: pytest.fail("Setup must wait for a free port"))
+    for key in ("", "test" * 8):
+        server, thread = desktop.start(key)
+        server.should_exit = True
+        thread.join(5)
+        assert not thread.is_alive()
