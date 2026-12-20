@@ -38,7 +38,17 @@ def dependencies(tmp, runtime):
         line
         for line in (ROOT / "requirements.txt").read_text().splitlines()
         if "==" in line
-        and not line.startswith(("uvloop", "pytest", "iniconfig", "pluggy", "pygments"))
+        and not line.startswith(
+            (
+                "pywin32",
+                "colorama",
+                "uvloop",
+                "pytest",
+                "iniconfig",
+                "pluggy",
+                "pygments",
+            )
+        )
     ]
     subprocess.run([*pip, runtime, *pins, "colorama==0.4.6"], check=True)
     with zipfile.ZipFile(archive) as z:

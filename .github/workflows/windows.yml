@@ -1,0 +1,73 @@
+name: Windows build
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Fetch SHA-256 repository
+        shell: bash
+        env:
+          REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+          SOURCE_REF: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/head', github.event.number) || github.ref }}
+        run: |
+          git init --object-format=sha256
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git fetch --no-tags --depth=1 origin "$SOURCE_REF"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$REVISION"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - run: python -m pip install -r requirements.txt
+      - run: python -m pytest -q
+      - run: python windows/build.py
+      - name: Verify packaged dashboard and MCP
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath .\dist\DotaCoach.exe -ArgumentList '--smoke-test' -PassThru
+          if (!$p.WaitForExit(90000)) { throw 'Smoke test timed out' }
+          if ($p.ExitCode -ne 0) { throw "Smoke test failed ($($p.ExitCode))" }
+          $hash = (Get-FileHash dist/DotaCoach.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  DotaCoach.exe" | Set-Content dist/SHA256SUMS.txt -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DotaCoach-windows-x64
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: DotaCoach-windows-x64
+      - name: Publish verified files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          sha256sum --check SHA256SUMS.txt
+          options=()
+          if [[ "$TAG" == *-* ]]; then options+=(--prerelease); fi
+          gh release create "$TAG" DotaCoach.exe SHA256SUMS.txt --verify-tag --generate-notes "${options[@]}"

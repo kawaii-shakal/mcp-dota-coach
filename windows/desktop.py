@@ -1,7 +1,9 @@
 import asyncio
 import os
 import re
+import runpy
 import secrets
+import socket
 import sys
 import threading
 import time
@@ -9,6 +11,7 @@ import traceback
 import webbrowser
 from pathlib import Path
 
+PORT = 8000
 URL = "http://127.0.0.1:8000"
 TITLE = "Dota Coach"
 GAME = Path("steamapps/common/dota 2 beta")
@@ -109,23 +112,46 @@ def choose_game(hwnd):
 
 
 def start(token):
+    # Reserve the port before the setup dialog can write a GSI config.
+    with socket.socket() as listener:
+        try:
+            listener.bind(("127.0.0.1", PORT))
+        except OSError as exc:
+            raise RuntimeError(
+                "Порт 8000 занят или недоступен. Освободите его и повторите запуск."
+            ) from exc
+        if callable(token):
+            token = token()
+        if token is None:
+            return None
+        # Uvicorn owns the duplicate for the lifetime of this launch.
+        return launch(token, listener.dup())
+
+
+def launch(token, listener):
     os.environ["GSI_TOKEN"] = token
     os.environ["COACH_DB"] = str(DATA / "coach.db")
     import uvicorn
 
-    import app
+    # Each MCP session manager can be started only once.
+    application = runpy.run_module("app")["app"]
 
     server = uvicorn.Server(
         uvicorn.Config(
-            app.app,
+            application,
             host="127.0.0.1",
-            port=8000,
+            port=PORT,
             access_log=False,
             log_config=None,
             proxy_headers=False,
         )
     )
-    thread = threading.Thread(target=server.run, daemon=True)
+
+    def serve():
+        with listener:
+            server.run(sockets=[listener])
+
+    thread = threading.Thread(target=serve, daemon=True)
     thread.start()
     for _ in range(300):
         if server.started:
@@ -157,21 +183,20 @@ def window():
                 g.DestroyWindow(hwnd)
                 return 0
             if not running:
-                token = choose_game(hwnd) if w == 1 else ""
-                if token is None:
+                live = w == 1
+                result = start((lambda: choose_game(hwnd)) if live else "")
+                if result is None:
                     return 0
-                g.SetWindowText(status, "Запускаем сервер…")
-                g.UpdateWindow(hwnd)
-                running.extend(start(token))
+                running.extend(result)
                 g.EnableWindow(buttons[2 - w], False)
                 g.SetWindowText(buttons[w - 1], "Открыть панель")
                 g.SetWindowText(
                     status,
                     "Игра подключается через GSI. Оставьте окно открытым."
-                    if token
+                    if live
                     else "Демо запущено. Для смены режима перезапустите программу.",
                 )
-                if token:
+                if live:
                     g.MessageBox(
                         hwnd,
                         "В Steam откройте свойства Dota 2 и добавьте в параметры запуска -gamestateintegration. Сохраните остальные параметры. Перезапустите игру и войдите в тренировочное лобби.",

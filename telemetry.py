@@ -1,3 +1,4 @@
+import math
 import statistics
 import time
 from dataclasses import dataclass, field
@@ -47,10 +48,21 @@ class Match:
     complete: bool = False
     last_seen: float = float("-inf")
 
+    profile: str | None = None
+    _counts: dict | None = field(default=None, init=False, repr=False)
+
+    def counts(self):
+        if self._counts is None:
+            self._counts = {
+                t: r["after"] - r["before"] for t, r in self.series().items()
+            }
+        return self._counts
+
     def ingest(self, packet, items=(), now=None):
         t = packet.map.clock_time
         if self.complete or (self.points and t < self.points[-1].t):
             return False
+        self._counts = None
         self.last_seen = time.monotonic() if now is None else now
         if self.points and t == self.points[-1].t:
             self.points.pop()
@@ -126,10 +138,11 @@ def analyze(match, history, window=300, now=None):
     age = (time.monotonic() if now is None else now) - match.last_seen
     stale = not demo and not match.complete and age > 10
     cohort = [
-        m.series()
+        m.counts()
         for m in history
         if m.complete
         and m.id != match.id
+        and m.profile == match.profile
         and m.hero == match.hero
         and m.source == "live"
     ]
@@ -137,11 +150,19 @@ def analyze(match, history, window=300, now=None):
     for t, row in match.series().items():
         if t < end - max(window, 600):
             continue
-        values = [s[t]["rate"] for s in cohort if t in s]
-        ref = 6 if demo else statistics.median(values) if len(values) >= 3 else None
-        deficit = round(100 * (ref - row["rate"]) / ref) if ref else None
+        values = [s[t] for s in cohort if t in s]
+        target = 18 if demo else statistics.median(values) if len(values) >= 3 else None
+        delta = row["after"] - row["before"] - target if target is not None else None
+        deficit = round(-100 * delta / target) if target else None
         rows.append(
-            dict(**row, median=ref, n=None if demo else len(values), deficit=deficit)
+            dict(
+                **row,
+                median=round(target / 3, 2) if target is not None else None,
+                target=math.ceil(target) if target is not None else None,
+                difference=delta,
+                n=None if demo else len(values),
+                deficit=deficit,
+            )
         )
     current = rows[-1] if rows and rows[-1]["end"] == end else None
     worst = max(
@@ -153,9 +174,9 @@ def analyze(match, history, window=300, now=None):
         status = "stale"
     elif not current:
         status = "insufficient_data"
-    elif current["deficit"] is None:
+    elif current["median"] is None:
         status = "insufficient_baseline"
-    elif current["deficit"] > 0:
+    elif current["difference"] < 0:
         status = "below"
     else:
         status = (
