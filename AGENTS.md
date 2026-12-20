@@ -2,6 +2,10 @@
 
 These instructions apply to coding agents working anywhere in this repository. They describe the intended product. Inspect the current code, tests, manifests and nested instructions before assuming a component exists.
 
+## Updating AGENTS.md
+
+Write all updates to `AGENTS.md` in English. Submit them in a dedicated pull request that changes only `AGENTS.md`.
+
 ## Product goal
 
 Build a self-hosted web dashboard for a player's second monitor. At a glance, the player should see where their performance changed, when it changed, how it compares with a relevant baseline and what to practice next. Keep the dashboard useful with no model, API key, GPU or internet connection.
