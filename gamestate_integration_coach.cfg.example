@@ -1,0 +1,19 @@
+"Dota Coach"
+{
+    "uri" "http://127.0.0.1:8000/gsi"
+    "timeout" "5.0"
+    "buffer" "0.1"
+    "throttle" "0.5"
+    "heartbeat" "2.0"
+    "data"
+    {
+        "map" "1"
+        "player" "1"
+        "hero" "1"
+        "items" "1"
+    }
+    "auth"
+    {
+        "token" "REPLACE_LOCALLY"
+    }
+}

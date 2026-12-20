@@ -1,0 +1,12 @@
+services:
+  coach:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      GSI_TOKEN: ${GSI_TOKEN:-}
+      COACH_DB: /data/coach.db
+    volumes:
+      - history:/data
+volumes:
+  history:

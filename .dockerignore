@@ -1,0 +1,7 @@
+*
+!requirements.txt
+!app.py
+!telemetry.py
+!ui/
+ui/node_modules
+ui/dist
