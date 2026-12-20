@@ -1,10 +1,36 @@
-# Задание для Antigravity на Windows 10/11 x64
+# Windows x64 agent checks
 
-Проверь DotaCoach.exe из тестового выпуска v0.1.0-alpha.2 как обычный пользователь. Сначала сравни SHA-256 с указанным в выпуске через Get-FileHash. При несовпадении остановись. Не отключай Defender и SmartScreen. Если запуск заблокирован, запиши точный текст предупреждения. Доступ на запись в репозиторий не нужен.
+**Inputs** — Windows 10 or 11, standard user, requested release tag or CI run, DotaCoach.exe and SHA256SUMS.txt from that build. Record the exact revision. Read [agent rules](../AGENTS.md) before reporting. No repository write access is needed.
 
-1. Открой EXE двойным щелчком из папки с пробелами и кириллицей. Проверь отсутствие консоли и запроса прав администратора. Убедись, что приложение не добавлено в автозагрузку.
-2. Выбери «Демо без игры». Проверь открытие http://127.0.0.1:8000 и переключение «Спад» → «Восстановление». На 15:00 ожидается 4 LH/min и 33% отставания, на 18:00 — 8 LH/min и восстановление. Перезагрузка вкладки сохраняет время.
-3. С согласия владельца добавь локальный MCP-сервер по примеру из README, сохрани остальные настройки. Вызови list_matches, analyze_match, get_metric_series и get_item_timings. Сравни с панелью. Облачная модель может получать результаты, используй демо.
-4. Закрой вкладку, открой её снова из окна программы. Нажми «Выйти» и проверь освобождение порта 8000. Запусти EXE повторно.
-5. Только с согласия владельца выбери «Подключить Dota 2». Проверь путь к игре и создание конфига. Если игра не найдена, выбери game/bin/win64/dota2.exe вручную. Попроси владельца добавить -gamestateintegration в параметры запуска Steam и перезапустить игру. Проверь в тренировочном лобби за игрока, что время и число добиваний совпадают с игрой. Проверь паузу, возобновление и остановку телеметрии. Не используй соревновательный матч.
-6. Составь отчёт на русском. Укажи версию Windows, сборку, результат каждого пункта, шаги воспроизведения и ожидаемое и фактическое поведение. Отметь пропущенные проверки. Удали имена пользователей, токены, идентификаторы, пути и данные аккаунтов. Не отправляй конфиг, базу, необработанные пакеты или полный лог. Покажи отчёт владельцу перед публикацией.
+**Stop conditions** — Compare Get-FileHash -Algorithm SHA256 with the published digest before launch. Stop on mismatch, missing digest or Windows protection blocking execution. Record the warning. Never disable Defender or SmartScreen. If port 8000 is occupied, report the conflict and leave the existing process alone.
+
+## Offline demo
+
+| ID | Action | Expected result |
+| --- | --- | --- |
+| W1 | Launch from a path containing spaces and Cyrillic characters | GUI opens without console, elevation or autostart registration |
+| W2 | Select “Демо без игры” | Browser opens http://127.0.0.1:8000 with a synthetic label |
+| W3 | Select “Спад”, then “Восстановление” | At 15:00, 4 LH/min and 33% below median. At 18:00, 8 LH/min and recovery |
+| W4 | Refresh, close the tab, then use “Открыть панель” | The paused time persists and the first snapshot shows the current state |
+| W5 | Select “Выйти”, check the port and relaunch | Server releases port 8000 and the second launch succeeds |
+
+## MCP client
+
+With owner consent, follow the [client configuration](../README.md#подключение-mcp) and preserve existing settings. Use synthetic data because cloud clients may forward tool results. Pause at 15:00 before comparing results.
+
+- list_matches() returns the demo session.
+- analyze_match() matches W3 at both checkpoints.
+- get_metric_series(session_id="demo", metric="last_hits", start_s=720, end_s=900) starts at 84 and ends at 96.
+- get_item_timings(session_id="demo") reports first possession and leaves purchases unknown.
+
+## Player mode
+
+Requires owner consent and a practice lobby. Skip when unavailable. Never use competitive play.
+
+1. Relaunch, select “Подключить Dota 2” and verify the detected installation. If necessary select game/bin/win64/dota2.exe. Confirm that setup preserves any conflicting config.
+2. Have the owner add -gamestateintegration to Steam launch options, preserving existing arguments, and restart Dota 2.
+3. Join as a player. Compare clock and last hits with the game. Verify pause and resume. After a telemetry interruption exceeding 10 seconds, expect stale status and no advice. Verify recovery and a final summary after POST_GAME.
+
+## Handoff
+
+Report in Russian. Include Windows version, build, each check's PASS / FAIL / SKIP, expected and actual results, reproduction steps and skipped reasons. Separate demo and live evidence. Redact paths, names and account data. Exclude tokens, configs, databases, raw packets and full logs. Include model co-authorship per AGENTS.md. Show the owner the report before publication.
